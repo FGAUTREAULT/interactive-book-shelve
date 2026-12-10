@@ -23,7 +23,17 @@ export default function App() {
   const [taken, setTaken] = useState<string | null>(null)
   const [cardHeight, setCardHeight] = useState<number | null>(null)
   const closeTimer = useRef<number | undefined>(undefined)
+  // Whether the page is in full screen because a book was opened sideways.
+  const ownFullscreen = useRef(false)
   const { w, h } = useWindowSize()
+
+  // Turned back to portrait: leave the full screen this page asked for.
+  useEffect(() => {
+    if (h > w && ownFullscreen.current && document.fullscreenElement) {
+      ownFullscreen.current = false
+      document.exitFullscreen().catch(() => {})
+    }
+  }, [w, h])
 
   const openedBook = interactive.find((b) => b.slug === opened)
   // The book in hand: previewed on hover, or opened on click.
@@ -45,10 +55,14 @@ export default function App() {
     } else {
       setOpened(slug)
       setTaken(slug)
-      // Phones and tablets: open in full screen so the card gets the whole height
-      // (ignored where the browser doesn't allow it, such as Safari on iPhone).
-      if (window.matchMedia('(pointer: coarse)').matches && !document.fullscreenElement) {
-        document.documentElement.requestFullscreen?.().catch(() => {})
+      // Phones and tablets held sideways: open in full screen so the card gets the whole
+      // height (ignored where the browser doesn't allow it, such as Safari on iPhone).
+      // Portrait has room enough, and full screen there makes the book too big.
+      if (w > h && window.matchMedia('(pointer: coarse)').matches && !document.fullscreenElement) {
+        document.documentElement
+          .requestFullscreen?.()
+          .then(() => (ownFullscreen.current = true))
+          .catch(() => {})
       }
     }
   }
