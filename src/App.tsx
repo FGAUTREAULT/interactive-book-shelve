@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { AnimatePresence } from 'framer-motion'
-import { Bookshelf } from './components/Bookshelf'
+import { Bookshelf, slotRect } from './components/Bookshelf'
 import { ShelfBook } from './components/ShelfBook'
 import { BookPanel } from './components/BookPanel'
 import { HeldBook, spineWidthFor } from './components/HeldBook'
@@ -10,7 +10,7 @@ import { useWindowSize } from './lib/useWindowSize'
 
 const interactive = books.filter((b) => hotspots[b.slug])
 
-// Must match BookPanel's desktop placement (md:right-8, md:w-[420px]) and phone margin (bottom-3).
+// Card placement (px): beside the book on wide or landscape screens, along the bottom on portrait phones.
 const CARD_RIGHT = 32
 const CARD_WIDTH = 420
 const MARGIN = 12
@@ -21,7 +21,6 @@ export default function App() {
   const [opened, setOpened] = useState<string | null>(null)
   // Stays set until the book is back on the shelf, after the closing animation.
   const [taken, setTaken] = useState<string | null>(null)
-  const [from, setFrom] = useState<DOMRect | null>(null)
   const [cardHeight, setCardHeight] = useState<number | null>(null)
   const closeTimer = useRef<number | undefined>(undefined)
   const { w, h } = useWindowSize()
@@ -30,24 +29,27 @@ export default function App() {
   // The book in hand: previewed on hover, or opened on click.
   const heldBook = openedBook ?? interactive.find((b) => b.slug === hovered)
 
-  const preview = (slug: string, rect?: DOMRect) => {
+  const preview = (slug: string) => {
     window.clearTimeout(closeTimer.current)
     setHovered(slug)
-    if (rect) setFrom(rect)
   }
   // Short delay so the pointer can travel from the shelf to the floating book.
   const scheduleClose = () => {
     window.clearTimeout(closeTimer.current)
     closeTimer.current = window.setTimeout(() => setHovered(null), 500)
   }
-  const toggleOpen = (slug: string, rect: DOMRect) => {
-    setFrom(rect)
+  const toggleOpen = (slug: string) => {
     setHovered(null)
     if (opened === slug) {
       setOpened(null)
     } else {
       setOpened(slug)
       setTaken(slug)
+      // Phones and tablets: open in full screen so the card gets the whole height
+      // (ignored where the browser doesn't allow it, such as Safari on iPhone).
+      if (window.matchMedia('(pointer: coarse)').matches && !document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {})
+      }
     }
   }
   const close = () => setOpened(null)
@@ -64,16 +66,22 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  // Where the card sits, so the book can be carried to it.
-  const wide = w >= 768
+  // Where the card sits, so the book can be carried to it. Side layout on wide screens
+  // and on phones held sideways; short screens (sideways phones) use the whole height.
+  const side = w >= 768 || w > h
+  const roomy = h >= 500
   const spineWidth = cardHeight ? spineWidthFor(cardHeight) : 0
+  const cardWidth = Math.min(CARD_WIDTH, Math.round(w * 0.6))
+  const cardLeft = side ? w - (w >= 768 && roomy ? CARD_RIGHT : MARGIN) - cardWidth : MARGIN + spineWidth
+  const maxCardHeight = Math.floor(side ? (roomy ? h * 0.85 : h - 2 * MARGIN) : h * 0.6)
+  const place: CSSProperties = side
+    ? { left: cardLeft, width: cardWidth, top: '50%', translate: '0 -50%' }
+    : { left: cardLeft, right: MARGIN, bottom: MARGIN }
   const card = cardHeight
-    ? {
-        left: wide ? w - CARD_RIGHT - CARD_WIDTH : MARGIN + spineWidth,
-        top: wide ? (h - cardHeight) / 2 : h - MARGIN - cardHeight,
-        height: cardHeight,
-      }
+    ? { left: cardLeft, top: side ? (h - cardHeight) / 2 : h - MARGIN - cardHeight, height: cardHeight }
     : null
+  // The held book's slot on the shelf, for this window size.
+  const from = heldBook ? slotRect(hotspots[heldBook.slug], w, h) : null
 
   return (
     <>
@@ -84,14 +92,17 @@ export default function App() {
             spot={hotspots[b.slug]}
             title={b.title}
             state={taken === b.slug || opened === b.slug ? 'taken' : hovered === b.slug ? 'hover' : 'rest'}
-            onEnter={(rect) => !opened && !taken && preview(b.slug, rect)}
+            onEnter={() => !opened && !taken && preview(b.slug)}
             onLeave={scheduleClose}
-            onClick={(rect) => toggleOpen(b.slug, rect)}
+            onClick={() => toggleOpen(b.slug)}
           />
         ))}
       </Bookshelf>
 
-      <header className="pointer-events-none fixed left-6 top-5 z-10 text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)]">
+      {/* On short screens (phones held sideways) the open book and card need the room. */}
+      <header
+        className={`pointer-events-none fixed left-6 top-5 z-10 text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.8)] transition-opacity duration-300 ${opened && !roomy ? 'opacity-0' : ''}`}
+      >
         <h1 className="text-lg font-semibold tracking-wide">Continuous Learning</h1>
         <p className="text-xs text-white/70">Hover a glowing book to preview it, click or tap to open it.</p>
       </header>
@@ -108,7 +119,7 @@ export default function App() {
             card={opened ? card : null}
             onEnter={() => preview(heldBook.slug)}
             onLeave={scheduleClose}
-            onClick={() => toggleOpen(heldBook.slug, from)}
+            onClick={() => toggleOpen(heldBook.slug)}
           />
         )}
       </AnimatePresence>
@@ -119,7 +130,8 @@ export default function App() {
             key={openedBook.slug}
             book={openedBook}
             onHeight={onCardHeight}
-            mobileLeft={MARGIN + spineWidth}
+            place={place}
+            maxHeight={maxCardHeight}
           />
         )}
       </AnimatePresence>

@@ -1,7 +1,24 @@
 import type { ReactNode } from 'react'
-import { IMAGE } from '../data/hotspots'
+import { IMAGE, SHELF, type Spot } from '../data/hotspots'
 
 const RATIO = IMAGE.width / IMAGE.height
+
+/**
+ * Screen box of a book's slot (ShelfBook's hit area) for this window size, mirroring
+ * the stage below. Recomputed on resize, so a book in hand always knows where home is,
+ * even after the page goes full screen.
+ */
+export function slotRect(spot: Spot, w: number, h: number) {
+  const width = Math.max(w, h * RATIO)
+  const height = width / RATIO
+  const top = (h - height) / 2
+  return new DOMRect(
+    (width * (spot.x - SHELF.hitWidth / 2)) / 100,
+    top + (height * (spot.y - spot.height / 2)) / 100,
+    (width * SHELF.hitWidth) / 100,
+    (height * spot.height) / 100,
+  )
+}
 
 /**
  * The photo as a full-screen background. The stage keeps the image's aspect

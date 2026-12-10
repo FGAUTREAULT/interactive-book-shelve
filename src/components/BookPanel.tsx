@@ -7,9 +7,15 @@ interface Props {
   book: Book
   /** Reports the card's height, so the book's spine can be sized to it. */
   onHeight: (height: number) => void
-  /** Left edge on phones, leaving room for the spine (on desktop the card is pinned to the right). */
-  mobileLeft: number
+  /** Position and width on screen (from App, which also places the book's spine against it). */
+  place: CSSProperties
+  /** Tallest the card may be; chapters that don't fit flow to the next page. */
+  maxHeight: number
 }
+
+/** How much of the summary page 1 shows. Short screens trade it for room for chapters. */
+type SummaryMode = 'full' | 'short' | 'none'
+const SUMMARY_MODES: SummaryMode[] = ['full', 'short', 'none']
 
 const STATE_STYLE: Record<Chapter['state'], string> = {
   mastered: 'bg-emerald-400/20 text-emerald-200 ring-emerald-300/40',
@@ -103,8 +109,9 @@ function BookBadges({ book }: { book: Book }) {
   )
 }
 
-/** Page 1 header: category, title, summary and mastery bar. */
-function BookHeader({ book }: { book: Book }) {
+/** Page 1 header: category, title, summary and mastery bar. Tighter when the summary is shortened or dropped. */
+function BookHeader({ book, summary = 'full' }: { book: Book; summary?: SummaryMode }) {
+  const compact = summary !== 'full'
   const done = masteredCount(book)
   const total = book.chapters.length
   const pct = total ? Math.round((done / total) * 100) : 0
@@ -114,9 +121,11 @@ function BookHeader({ book }: { book: Book }) {
         <p className="min-w-0 text-xs font-semibold uppercase tracking-[0.15em] text-amber-300">{book.category}</p>
         <BookBadges book={book} />
       </div>
-      <h2 className="mt-1 text-3xl font-semibold tracking-tight">{book.title}</h2>
-      {book.summary && <p className="mt-3 text-sm leading-relaxed text-white/75">{book.summary}</p>}
-      <div className="mt-6">
+      <h2 className={`mt-1 font-semibold tracking-tight ${compact ? 'text-2xl' : 'text-3xl'}`}>{book.title}</h2>
+      {book.summary && summary !== 'none' && (
+        <p className={`mt-3 text-sm leading-relaxed text-white/75 ${summary === 'short' ? 'line-clamp-2' : ''}`}>{book.summary}</p>
+      )}
+      <div className={compact ? 'mt-4' : 'mt-6'}>
         <div className="flex justify-between text-xs text-white/60">
           <span>Mastery</span>
           <span>
@@ -193,13 +202,13 @@ const slide = {
   exit: (dir: number) => ({ x: dir > 0 ? '-100%' : '100%', opacity: 0 }),
 }
 
-type Layout = { ranges: [number, number][]; height?: number }
+type Layout = { ranges: [number, number][]; height?: number; summary: SummaryMode }
 
-export function BookPanel({ book, onHeight, mobileLeft }: Props) {
+export function BookPanel({ book, onHeight, place, maxHeight }: Props) {
   const total = book.chapters.length
   const measureRef = useRef<HTMLDivElement>(null)
   const cardRef = useRef<HTMLElement>(null)
-  const [layout, setLayout] = useState<Layout>({ ranges: [[0, total]] })
+  const [layout, setLayout] = useState<Layout>({ ranges: [[0, total]], summary: 'full' })
   const [[page, dir], setPage] = useState<[number, number]>([0, 0])
 
   // Measure a hidden copy of each part, then put as many chapters on each page
@@ -208,36 +217,39 @@ export function BookPanel({ book, onHeight, mobileLeft }: Props) {
     const el = measureRef.current
     if (!el) return
     const compute = () => {
-      const wide = window.matchMedia('(min-width: 768px)').matches
-      const maxH = Math.floor(window.innerHeight * (wide ? 0.85 : 0.6))
-      const [header, continued, item, footer] = Array.from(el.children) as HTMLElement[]
+      const [full, short, none, continued, item, footer] = Array.from(el.children) as HTMLElement[]
       const fit = (top: number, withFooter: boolean) => {
-        const room = maxH - CARD_PAD - top - LIST_MT - (withFooter ? footer.offsetHeight : 0) - 2
-        return Math.max(1, Math.floor((room + GAP) / (item.offsetHeight + GAP)))
+        const room = maxHeight - CARD_PAD - top - LIST_MT - (withFooter ? footer.offsetHeight : 0) - 2
+        return Math.floor((room + GAP) / (item.offsetHeight + GAP))
       }
-      if (fit(header.offsetHeight, false) >= total) {
-        setLayout({ ranges: [[0, total]] })
+      // Chapters page 1 holds with each header, the fullest first. On short screens the
+      // summary is shortened, then dropped, so at least one chapter shows, ideally two.
+      const options = [full, short, none].map((header, i) => {
+        const all = fit(header.offsetHeight, false) >= total
+        return { summary: SUMMARY_MODES[i], all, first: all ? total : fit(header.offsetHeight, true) }
+      })
+      const want = Math.min(2, total)
+      const pick =
+        options.find((o) => o.first >= want) ?? options.find((o) => o.first >= 1) ?? options[options.length - 1]
+      if (pick.all) {
+        setLayout({ ranges: [[0, total]], summary: pick.summary })
         return
       }
       const ranges: [number, number][] = []
       let start = 0
-      let perPage = fit(header.offsetHeight, true)
+      let perPage = Math.max(1, pick.first)
       while (start < total) {
         ranges.push([start, Math.min(total, start + perPage)])
         start += perPage
-        perPage = fit(continued.offsetHeight, true)
+        perPage = Math.max(1, fit(continued.offsetHeight, true))
       }
-      setLayout({ ranges, height: maxH })
+      setLayout({ ranges, height: maxHeight, summary: pick.summary })
     }
     compute()
     const observer = new ResizeObserver(compute)
     observer.observe(el)
-    window.addEventListener('resize', compute)
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('resize', compute)
-    }
-  }, [book, total])
+    return () => observer.disconnect()
+  }, [book, total, maxHeight])
 
   // offsetHeight ignores the swing transform, so it is the card's real height.
   useLayoutEffect(() => {
@@ -264,17 +276,14 @@ export function BookPanel({ book, onHeight, mobileLeft }: Props) {
       animate={{ opacity: 1, transition: { delay: TIMING.fadeDelay, duration: TIMING.fade } }}
       exit={{ opacity: 0, transition: { duration: TIMING.closeFade } }}
       onClick={(e) => e.stopPropagation()}
-      style={
-        {
-          height: layout.height,
-          '--card-left': `${mobileLeft}px`,
-        } as CSSProperties
-      }
-      className="fixed bottom-3 left-[var(--card-left)] right-3 z-10 flex flex-col overflow-hidden rounded-r-2xl border border-l-0 border-white/15 bg-slate-950/55 p-6 text-white shadow-2xl shadow-black/50 backdrop-blur-xl md:bottom-auto md:left-auto md:right-8 md:top-1/2 md:w-[420px] md:-translate-y-1/2"
+      style={{ ...place, height: layout.height }}
+      className="fixed z-10 flex flex-col overflow-hidden rounded-r-2xl border border-l-0 border-white/15 bg-slate-950/55 p-6 text-white shadow-2xl shadow-black/50 backdrop-blur-xl"
     >
       {/* Invisible copies used only to measure heights at the card's current width. */}
       <div ref={measureRef} inert className="pointer-events-none invisible absolute inset-x-6 top-0">
-        <BookHeader book={book} />
+        {SUMMARY_MODES.map((mode) => (
+          <BookHeader key={mode} book={book} summary={mode} />
+        ))}
         <ContinuedHeader book={book} />
         <ol>{total > 0 && <ChapterItem chapter={book.chapters[0]} index={0} />}</ol>
         <PageFooter page={0} pages={2} onPrev={() => {}} onNext={() => {}} />
@@ -292,7 +301,7 @@ export function BookPanel({ book, onHeight, mobileLeft }: Props) {
             transition={{ duration: 0.35, ease: 'easeInOut' }}
             className={paged ? 'absolute inset-0' : ''}
           >
-            {current === 0 ? <BookHeader book={book} /> : <ContinuedHeader book={book} />}
+            {current === 0 ? <BookHeader book={book} summary={layout.summary} /> : <ContinuedHeader book={book} />}
             <ol className="mt-5 space-y-2">
               {book.chapters.slice(from, to).map((c, i) => (
                 <ChapterItem key={c.name} chapter={c} index={from + i} />
