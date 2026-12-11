@@ -10,6 +10,19 @@ import { useWindowSize } from './lib/useWindowSize'
 
 const interactive = books.filter((b) => hotspots[b.slug])
 
+/** Lowercase, with runs of spaces, dashes and underscores folded to one dash. */
+const normalize = (s: string) => s.trim().toLowerCase().replace(/[\s_-]+/g, '-')
+
+/** The book named in `?book=` (its slug, or its title), if it is on the shelf. */
+function bookFromUrl(): string | null {
+  const name = new URLSearchParams(window.location.search).get('book')
+  if (!name) return null
+  const key = normalize(name)
+  const book =
+    interactive.find((b) => normalize(b.slug) === key) ?? interactive.find((b) => normalize(b.title) === key)
+  return book?.slug ?? null
+}
+
 // Card placement (px): beside the book on wide or landscape screens, along the bottom on portrait phones.
 const CARD_RIGHT = 32
 const CARD_WIDTH = 420
@@ -18,9 +31,10 @@ const MARGIN = 12
 export default function App() {
   // Hover previews the book (its cover, face-on); a click takes it off the shelf and opens it.
   const [hovered, setHovered] = useState<string | null>(null)
-  const [opened, setOpened] = useState<string | null>(null)
+  // A link with ?book=<slug or title> opens that book straight away.
+  const [opened, setOpened] = useState<string | null>(bookFromUrl)
   // Stays set until the book is back on the shelf, after the closing animation.
-  const [taken, setTaken] = useState<string | null>(null)
+  const [taken, setTaken] = useState<string | null>(() => opened)
   const [cardHeight, setCardHeight] = useState<number | null>(null)
   const closeTimer = useRef<number | undefined>(undefined)
   // Whether the page is in full screen because a book was opened sideways.
@@ -34,6 +48,15 @@ export default function App() {
       document.exitFullscreen().catch(() => {})
     }
   }, [w, h])
+
+  // Keep the address shareable: ?book=<slug> while a book is open, nothing otherwise.
+  // replaceState, so opening and closing books doesn't fill the back history.
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    if (opened) url.searchParams.set('book', opened)
+    else url.searchParams.delete('book')
+    if (url.href !== window.location.href) window.history.replaceState(null, '', url)
+  }, [opened])
 
   const openedBook = interactive.find((b) => b.slug === opened)
   // The book in hand: previewed on hover, or opened on click.

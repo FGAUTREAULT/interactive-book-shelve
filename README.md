@@ -4,6 +4,8 @@ The public showcase of my continuous learning: a library photo where the books I
 
 Site: https://fgautreault.github.io/interactive-book-shelve/
 
+Link straight to a book with `?book=<name>`, the file name of its page in `books/` or its title (case doesn't matter), e.g. https://fgautreault.github.io/interactive-book-shelve/?book=scrum. The address follows the open book, so it can be copied and shared as is.
+
 ## Content
 
 `books/*.md` are the book pages of my learning log. They are written by a tutoring skill in a separate, private repository and copied here at the end of each learning session. Don't edit them here: the next sync overwrites them.
