@@ -10,7 +10,7 @@ Link straight to a book with `?book=<name>`, the file name of its page in `books
 
 `books/*.md` are the book pages of my learning log. They are written by a tutoring skill in a separate, private repository and copied here at the end of each learning session. Don't edit them here: the next sync overwrites them.
 
-A book appears on the shelf only once it has a spot in `src/data/hotspots.ts` (its position in the photo).
+Books are placed on the shelf automatically (`src/lib/placement.ts`): categories, in alphabetical order, each take the next row of `SHELF_ROWS` in `src/data/hotspots.ts`, and the books of a category stand side by side on it (by title). A category too big for its row carries on on the next free one. When all rows are full, the remaining books stay off the shelf and the browser console names them: measure another stretch of shelf in the photo (both ends: spine centre and height, in % of the photo, plus the slant of the books) and add it to `SHELF_ROWS`.
 
 ## Run locally
 

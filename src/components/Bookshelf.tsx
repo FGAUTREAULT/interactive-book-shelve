@@ -3,6 +3,11 @@ import { IMAGE, SHELF, type Spot } from '../data/hotspots'
 
 const RATIO = IMAGE.width / IMAGE.height
 
+/** Screen px per photo px, for this window size (the stage below covers the window). */
+export function stageScale(w: number, h: number) {
+  return Math.max(w, h * RATIO) / IMAGE.width
+}
+
 /**
  * Screen box of a book's slot (ShelfBook's hit area) for this window size, mirroring
  * the stage below. Recomputed on resize, so a book in hand always knows where home is,

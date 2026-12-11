@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { AnimatePresence } from 'framer-motion'
-import { Bookshelf, slotRect } from './components/Bookshelf'
+import { Bookshelf, slotRect, stageScale } from './components/Bookshelf'
 import { ShelfBook } from './components/ShelfBook'
 import { BookPanel } from './components/BookPanel'
-import { HeldBook, spineWidthFor } from './components/HeldBook'
+import { HeldBook, spineWidthFor, TIMING, type Leave } from './components/HeldBook'
 import { books } from './data/library'
-import { hotspots } from './data/hotspots'
+import { SHELF_ROWS } from './data/hotspots'
+import { placeBooks } from './lib/placement'
+import { pulledRect, pullOut } from './lib/perspective'
 import { useWindowSize } from './lib/useWindowSize'
 
-const interactive = books.filter((b) => hotspots[b.slug])
+// Where each book stands: its category's row on the shelf.
+const spots = placeBooks(books, SHELF_ROWS)
+const interactive = books.filter((b) => spots[b.slug])
 
 /** Lowercase, with runs of spaces, dashes and underscores folded to one dash. */
 const normalize = (s: string) => s.trim().toLowerCase().replace(/[\s_-]+/g, '-')
@@ -28,26 +32,103 @@ const CARD_RIGHT = 32
 const CARD_WIDTH = 420
 const MARGIN = 12
 
+// Seconds a hovered book stays pulled out on the shelf before it's shown big: the pull-out
+// (ShelfBook's spring) settles first, so the two movements don't overlap.
+const PREVIEW_DELAY = 0.7
+// Seconds a clicked book is held big, whole cover facing the visitor, before it opens.
+const OPEN_PAUSE = 0.5
+// Idle shelf (seconds): a nudge after a random wait between `min` and `max` (the first
+// one too), each book staying out `hold`. `depth`: how far out, 1 being the hover pull-out.
+const NUDGE = { min: 5, max: 15, hold: 0.9, depth: 0.45 }
+const nudgeWait = () => (NUDGE.min + Math.random() * (NUDGE.max - NUDGE.min)) * 1000
+
+/** A book out of its slot (HeldBook): whether it left pulled out (hover), and whether it was opened. */
+interface Out {
+  pulled: boolean
+  opened: boolean
+}
+
 export default function App() {
-  // Hover previews the book (its cover, face-on); a click takes it off the shelf and opens it.
+  // Hover pulls the book a third out of the shelf; after PREVIEW_DELAY it's shown big
+  // (its cover, face-on). A click takes it off the shelf and opens it.
   const [hovered, setHovered] = useState<string | null>(null)
+  const [previewed, setPreviewed] = useState<string | null>(null)
   // A link with ?book=<slug or title> opens that book straight away.
   const [opened, setOpened] = useState<string | null>(bookFromUrl)
-  // Stays set until the book is back on the shelf, after the closing animation.
-  const [taken, setTaken] = useState<string | null>(() => opened)
+  // Books out of their slot: added when shown big or opened, removed once each is back on
+  // the shelf, so several can be in flight (one going home while the next one comes out).
+  const [out, setOut] = useState<ReadonlyMap<string, Out>>(
+    () => new Map(opened ? [[opened, { pulled: false, opened: true }]] : []),
+  )
   const [cardHeight, setCardHeight] = useState<number | null>(null)
+  // A clicked book, shown big for a moment before it opens.
+  const [opening, setOpening] = useState<string | null>(null)
   const closeTimer = useRef<number | undefined>(undefined)
-  // Whether the page is in full screen because a book was opened sideways.
+  const previewTimer = useRef<number | undefined>(undefined)
+  const openTimer = useRef<number | undefined>(undefined)
+  // When the book shown big started coming out, to know when it has arrived; and when
+  // the hovered book started coming out of the shelf.
+  const previewSince = useRef(0)
+  const hoverSince = useRef(0)
+  // Idle: a shelf book now and then comes a little way out and back, in turn, to show
+  // they can be picked (on touch screens, which have no hover, the only such hint).
+  const [nudged, setNudged] = useState<string | null>(null)
+  const nudgeTurn = useRef(0)
+  // Whether the page is in full screen because the phone was turned sideways, and whether
+  // the visitor left that full screen themselves (then it isn't asked again until the
+  // phone is turned upright and back).
   const ownFullscreen = useRef(false)
+  const declinedFullscreen = useRef(false)
   const { w, h } = useWindowSize()
 
-  // Turned back to portrait: leave the full screen this page asked for.
+  // Phones and tablets: full screen while held sideways, so the shelf and the card get the
+  // whole height; never upright, where there's room enough and the book would be too big.
+  // Ignored where the browser has no full screen for pages (Safari on iPhone). Browsers may
+  // refuse it without a tap: then it's asked again on the next tap.
   useEffect(() => {
-    if (h > w && ownFullscreen.current && document.fullscreenElement) {
-      ownFullscreen.current = false
-      document.exitFullscreen().catch(() => {})
+    if (!window.matchMedia('(pointer: coarse)').matches) return
+    if (h >= w) {
+      declinedFullscreen.current = false
+      if (ownFullscreen.current && document.fullscreenElement) {
+        ownFullscreen.current = false
+        document.exitFullscreen().catch(() => {})
+      }
+      return
+    }
+    const root = document.documentElement
+    if (document.fullscreenElement || declinedFullscreen.current || !root.requestFullscreen) return
+    let cancelled = false
+    const enter = () =>
+      root.requestFullscreen().then(
+        () => {
+          ownFullscreen.current = true
+          return true
+        },
+        () => false,
+      )
+    const onTap = () => {
+      window.removeEventListener('pointerup', onTap, true)
+      if (!cancelled && !document.fullscreenElement) void enter()
+    }
+    void enter().then((ok) => {
+      if (!ok && !cancelled) window.addEventListener('pointerup', onTap, true)
+    })
+    return () => {
+      cancelled = true
+      window.removeEventListener('pointerup', onTap, true)
     }
   }, [w, h])
+
+  // Full screen left by the visitor (back button, swipe) while still sideways: respect it.
+  useEffect(() => {
+    const onChange = () => {
+      if (document.fullscreenElement || !ownFullscreen.current) return
+      ownFullscreen.current = false
+      if (window.innerWidth > window.innerHeight) declinedFullscreen.current = true
+    }
+    document.addEventListener('fullscreenchange', onChange)
+    return () => document.removeEventListener('fullscreenchange', onChange)
+  }, [])
 
   // Keep the address shareable: ?book=<slug> while a book is open, nothing otherwise.
   // replaceState, so opening and closing books doesn't fill the back history.
@@ -59,48 +140,133 @@ export default function App() {
   }, [opened])
 
   const openedBook = interactive.find((b) => b.slug === opened)
-  // The book in hand: previewed on hover, or opened on click.
-  const heldBook = openedBook ?? interactive.find((b) => b.slug === hovered)
+  // The book in hand: shown big (after a hover, or while it's about to open), or open.
+  const heldBook = openedBook ?? interactive.find((b) => b.slug === previewed)
+  // A book open, about to open, or still on its way home: the shelf waits (no big
+  // preview on hover, no glow).
+  const busy = !!opened || !!opening || [...out.values()].some((o) => o.opened)
+
+  const takeOut = (slug: string, o: Out) => setOut((m) => new Map(m).set(slug, o))
+  const backHome = (slug: string) =>
+    setOut((m) => {
+      const rest = new Map(m)
+      rest.delete(slug)
+      return rest
+    })
+
+  // A book flying between the shelf and the big pose, either way: clicks on it are
+  // ignored until it has landed (an open book or one about to open never reacts).
+  const inFlight = (slug: string) =>
+    (out.has(slug) && slug !== previewed && slug !== opened) || // on its way home
+    (slug === previewed && (performance.now() - previewSince.current) / 1000 < TIMING.preview) // coming out
+
+  const showBig = (slug: string, pulled: boolean) => {
+    setPreviewed(slug)
+    previewSince.current = performance.now()
+    takeOut(slug, { pulled, opened: false })
+  }
 
   const preview = (slug: string) => {
     window.clearTimeout(closeTimer.current)
+    // Already shown big: the pointer just moved onto it.
+    if (slug === previewed) return
+    if (slug !== hovered) hoverSince.current = performance.now()
     setHovered(slug)
+    window.clearTimeout(previewTimer.current)
+    // While a book is open, about to open or on its way home, the hovered book only comes
+    // out of the shelf: the place for a book shown big is taken.
+    if (busy) return
+    setPreviewed(null)
+    previewTimer.current = window.setTimeout(() => showBig(slug, true), PREVIEW_DELAY * 1000)
   }
-  // Short delay so the pointer can travel from the shelf to the floating book.
+  // Short delay so the pointer can travel from the shelf to the floating book. A preview
+  // that hasn't shown yet is called off at once. A book about to open stays.
   const scheduleClose = () => {
     window.clearTimeout(closeTimer.current)
-    closeTimer.current = window.setTimeout(() => setHovered(null), 500)
+    window.clearTimeout(previewTimer.current)
+    closeTimer.current = window.setTimeout(() => {
+      setHovered(null)
+      if (!openTimer.current) setPreviewed(null)
+    }, 500)
   }
+  // A click or tap plays the whole hover sequence, whatever is done already: the book
+  // comes a third out of the shelf (PREVIEW_DELAY), is shown big, whole cover facing the
+  // visitor (TIMING.preview), held there OPEN_PAUSE, then opens. On touch screens, which
+  // have no hover, that's how the pull-out shows. An open book goes home at once.
   const toggleOpen = (slug: string) => {
+    if (opened === slug || opening === slug || inFlight(slug)) return
+    window.clearTimeout(closeTimer.current)
+    window.clearTimeout(previewTimer.current)
+    window.clearTimeout(openTimer.current)
+    const since = (t: number) => (performance.now() - t) / 1000
+    const pulledFor = hovered === slug ? since(hoverSince.current) : 0
     setHovered(null)
-    if (opened === slug) {
-      setOpened(null)
+    setOpened(null)
+    setOpening(slug) // keeps it pulled out on the shelf until it's shown big
+    const openAfter = (wait: number) => {
+      openTimer.current = window.setTimeout(() => {
+        openTimer.current = undefined
+        setOpening(null)
+        setPreviewed(null)
+        setOpened(slug)
+        takeOut(slug, { pulled: true, opened: true })
+      }, wait * 1000)
+    }
+    if (previewed === slug) {
+      openAfter(OPEN_PAUSE + Math.max(0, TIMING.preview - since(previewSince.current)))
     } else {
-      setOpened(slug)
-      setTaken(slug)
-      // Phones and tablets held sideways: open in full screen so the card gets the whole
-      // height (ignored where the browser doesn't allow it, such as Safari on iPhone).
-      // Portrait has room enough, and full screen there makes the book too big.
-      if (w > h && window.matchMedia('(pointer: coarse)').matches && !document.fullscreenElement) {
-        document.documentElement
-          .requestFullscreen?.()
-          .then(() => (ownFullscreen.current = true))
-          .catch(() => {})
-      }
+      setPreviewed(null)
+      openTimer.current = window.setTimeout(
+        () => {
+          showBig(slug, true)
+          openAfter(TIMING.preview + OPEN_PAUSE)
+        },
+        Math.max(0, PREVIEW_DELAY - pulledFor) * 1000,
+      )
     }
   }
-  const close = () => setOpened(null)
+  // Everything back on the shelf, a book about to open included.
+  const closeAll = () => {
+    window.clearTimeout(previewTimer.current)
+    window.clearTimeout(openTimer.current)
+    openTimer.current = undefined
+    setOpening(null)
+    setOpened(null)
+    setHovered(null)
+    setPreviewed(null)
+  }
+  const close = closeAll
+
+  // Nothing happening: nudge the books one after the other, until a book is hovered,
+  // tapped or clicked. Not for visitors who asked for less motion.
+  const idle = !busy && !hovered && !previewed && out.size === 0
+  useEffect(() => {
+    if (!idle || !interactive.length) return
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    let timer: number
+    const next = () => {
+      setNudged(interactive[nudgeTurn.current++ % interactive.length].slug)
+      timer = window.setTimeout(() => {
+        setNudged(null)
+        timer = window.setTimeout(next, nudgeWait())
+      }, NUDGE.hold * 1000)
+    }
+    timer = window.setTimeout(next, nudgeWait())
+    return () => {
+      window.clearTimeout(timer)
+      setNudged(null)
+    }
+  }, [idle])
+
   const onCardHeight = useCallback((height: number) => setCardHeight(height), [])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpened(null)
-        setHovered(null)
-      }
+      if (e.key === 'Escape') closeAll()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
+    // closeAll only uses state setters and refs: the first one is good for good.
   }, [])
 
   // Where the card sits, so the book can be carried to it. Side layout on wide screens
@@ -117,8 +283,12 @@ export default function App() {
   const card = cardHeight
     ? { left: cardLeft, top: side ? (h - cardHeight) / 2 : h - MARGIN - cardHeight, height: cardHeight }
     : null
-  // The held book's slot on the shelf, for this window size.
-  const from = heldBook ? slotRect(hotspots[heldBook.slug], w, h) : null
+  // Where the held book leaves the shelf and goes back to, for this window size: its
+  // slot, or the place it's pulled out to on hover.
+  const scale = stageScale(w, h)
+  const from = heldBook
+    ? pulledRect(slotRect(spots[heldBook.slug], w, h), out.get(heldBook.slug)?.pulled ? pullOut(spots[heldBook.slug], 1) : null, scale)
+    : null
 
   return (
     <>
@@ -126,10 +296,20 @@ export default function App() {
         {interactive.map((b) => (
           <ShelfBook
             key={b.slug}
-            spot={hotspots[b.slug]}
+            spot={spots[b.slug]}
             title={b.title}
-            state={taken === b.slug || opened === b.slug ? 'taken' : hovered === b.slug ? 'hover' : 'rest'}
-            onEnter={() => !opened && !taken && preview(b.slug)}
+            state={
+              out.has(b.slug) || opened === b.slug
+                ? 'taken'
+                : hovered === b.slug || opening === b.slug
+                  ? 'hover'
+                  : 'rest'
+            }
+            nudge={nudged === b.slug ? NUDGE.depth : 0}
+            leftPulled={out.get(b.slug)?.pulled ?? false}
+            glowing={!busy}
+            scale={scale}
+            onEnter={() => preview(b.slug)}
             onLeave={scheduleClose}
             onClick={() => toggleOpen(b.slug)}
           />
@@ -144,19 +324,22 @@ export default function App() {
         <p className="text-xs text-white/70">Hover a glowing book to preview it, click or tap to open it.</p>
       </header>
 
-      {/* custom: whether the book was open when it leaves, so the cover fades back in before it goes home. */}
-      <AnimatePresence custom={!!opened || !!taken} onExitComplete={() => setTaken(null)}>
+      {/* custom: how the leaving book goes home (HeldBook's Leave). */}
+      <AnimatePresence custom={(opened || opening ? 'switch' : busy ? 'close' : 'preview') satisfies Leave}>
         {heldBook && from && (
           <HeldBook
             key={heldBook.slug}
             from={from}
+            slope={spots[heldBook.slug].slope}
             category={heldBook.category}
             title={heldBook.title}
             stage={opened === heldBook.slug ? 'open' : 'preview'}
             card={opened ? card : null}
+            cardLeft={cardLeft}
             onEnter={() => preview(heldBook.slug)}
             onLeave={scheduleClose}
             onClick={() => toggleOpen(heldBook.slug)}
+            onHome={() => backHome(heldBook.slug)}
           />
         )}
       </AnimatePresence>

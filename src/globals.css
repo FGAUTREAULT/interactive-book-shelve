@@ -11,6 +11,24 @@ body,
 }
 
 
+/* The shelf books' glow breathing: only opacity changes, so the browser animates it
+   without repainting the drop shadows, however many books there are.
+   One breath (2.6 s, the first third), then a rest twice as long: a pulse every 7.8 s. */
+@keyframes glow-pulse {
+  0%,
+  33.33%,
+  100% {
+    opacity: 0;
+  }
+  16.67% {
+    opacity: 1;
+  }
+}
+.glow-pulse {
+  animation: glow-pulse 7.8s ease-in-out infinite;
+  will-change: opacity;
+}
+
 /* Gold stamping on the book's cover. */
 .gold-foil {
   font-family: "Cormorant Garamond", Georgia, serif;
